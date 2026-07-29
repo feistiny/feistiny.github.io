@@ -219,20 +219,7 @@ function Reset-ChezmoiScriptState {
 function Install-HeavyComponents {
     param([Parameter(Mandatory = $true)][string] $Chezmoi)
 
-    Write-Host "Installing Heavy components: WSL2, MSYS2/Zsh and Docker Desktop"
-
-    $wslWasInstalled = Enable-Wsl2
-    if ($wslWasInstalled) {
-        Write-Host "Updating WSL"
-        & $env:ComSpec /d /c "wsl.exe --update >nul 2>&1"
-        if ($LASTEXITCODE -ne 0) {
-            throw "Failed to update WSL (exit code: $LASTEXITCODE)"
-        }
-        & $env:ComSpec /d /c "wsl.exe --set-default-version 2 >nul 2>&1"
-        if ($LASTEXITCODE -ne 0) {
-            throw "Failed to set WSL default version to 2 (exit code: $LASTEXITCODE)"
-        }
-    }
+    Write-Host "Installing Heavy components: MSYS2/Zsh, WSL2 and Docker Desktop"
 
     $msys2Root = Join-Path $programsRoot "msys2"
     Install-WingetPackage `
@@ -252,6 +239,19 @@ function Install-HeavyComponents {
     & $Chezmoi apply --include=scripts
     if ($LASTEXITCODE -ne 0) {
         throw "Failed to configure Zsh (exit code: $LASTEXITCODE)"
+    }
+
+    $wslWasInstalled = Enable-Wsl2
+    if ($wslWasInstalled) {
+        Write-Host "Updating WSL"
+        & $env:ComSpec /d /c "wsl.exe --update >nul 2>&1"
+        if ($LASTEXITCODE -ne 0) {
+            throw "Failed to update WSL (exit code: $LASTEXITCODE)"
+        }
+        & $env:ComSpec /d /c "wsl.exe --set-default-version 2 >nul 2>&1"
+        if ($LASTEXITCODE -ne 0) {
+            throw "Failed to set WSL default version to 2 (exit code: $LASTEXITCODE)"
+        }
     }
 
     $dockerRoot = Join-Path $programsRoot "docker"
