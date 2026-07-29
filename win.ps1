@@ -11,14 +11,14 @@ $programsRoot = if (Test-Path -LiteralPath "D:\" -PathType Container) {
 }
 
 function Enable-Wsl2 {
-    & wsl.exe --status *> $null
+    & $env:ComSpec /d /c "wsl.exe --status >nul 2>&1"
     if ($LASTEXITCODE -eq 0) {
         Write-Host "WSL is already available"
         return $false
     }
 
     Write-Host "Enabling WSL2 Windows features (UAC confirmation required)"
-    $command = "wsl.exe --install --no-distribution"
+    $command = "wsl.exe --install --no-distribution >nul 2>&1"
     $encodedCommand = [Convert]::ToBase64String(
         [Text.Encoding]::Unicode.GetBytes($command)
     )
@@ -36,7 +36,7 @@ function Enable-Wsl2 {
         throw "WSL installation failed (exit code: $($process.ExitCode))"
     }
 
-    & wsl.exe --status *> $null
+    & $env:ComSpec /d /c "wsl.exe --status >nul 2>&1"
     if ($LASTEXITCODE -ne 0) {
         Write-Warning "Windows must be restarted before WSL2 can be used."
         Write-Warning "Restart Windows, then run this same bootstrap command again."
@@ -124,11 +124,12 @@ if (-not $winget) {
 
 $wslWasInstalled = Enable-Wsl2
 if ($wslWasInstalled) {
-    & wsl.exe --update
+    Write-Host "Updating WSL"
+    & $env:ComSpec /d /c "wsl.exe --update >nul 2>&1"
     if ($LASTEXITCODE -ne 0) {
         throw "Failed to update WSL (exit code: $LASTEXITCODE)"
     }
-    & wsl.exe --set-default-version 2
+    & $env:ComSpec /d /c "wsl.exe --set-default-version 2 >nul 2>&1"
     if ($LASTEXITCODE -ne 0) {
         throw "Failed to set WSL default version to 2 (exit code: $LASTEXITCODE)"
     }
