@@ -10,6 +10,14 @@ $programsRoot = if (Test-Path -LiteralPath "D:\" -PathType Container) {
     "C:\programs"
 }
 
+function Test-IsAdministrator {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = New-Object Security.Principal.WindowsPrincipal $identity
+    return $principal.IsInRole(
+        [Security.Principal.WindowsBuiltInRole]::Administrator
+    )
+}
+
 function Enable-Wsl2 {
     & $env:ComSpec /d /c "wsl.exe --status >nul 2>&1"
     if ($LASTEXITCODE -eq 0) {
@@ -17,23 +25,44 @@ function Enable-Wsl2 {
         return $false
     }
 
-    Write-Host "Enabling WSL2 Windows features (UAC confirmation required)"
-    $command = "wsl.exe --install --no-distribution >nul 2>&1"
-    $encodedCommand = [Convert]::ToBase64String(
-        [Text.Encoding]::Unicode.GetBytes($command)
-    )
-    $process = Start-Process `
-        -FilePath "powershell.exe" `
-        -Verb RunAs `
-        -Wait `
-        -PassThru `
-        -ArgumentList @(
-            "-NoProfile",
-            "-ExecutionPolicy", "Bypass",
-            "-EncodedCommand", $encodedCommand
+    if (Test-IsAdministrator) {
+        Write-Host "Enabling WSL2 Windows features"
+        Write-Host "Installing WSL in the current administrator terminal"
+        $previousErrorActionPreference = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        & wsl.exe --install --no-distribution
+        $installExitCode = $LASTEXITCODE
+        $ErrorActionPreference = $previousErrorActionPreference
+    } else {
+        Write-Host "Enabling WSL2 Windows features (UAC confirmation required)"
+        $command = @'
+[Console]::InputEncoding = New-Object Text.UTF8Encoding $false
+[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
+$OutputEncoding = [Console]::OutputEncoding
+& wsl.exe --install --no-distribution
+exit $LASTEXITCODE
+'@
+        $encodedCommand = [Convert]::ToBase64String(
+            [Text.Encoding]::Unicode.GetBytes($command)
         )
-    if ($process.ExitCode -ne 0) {
-        throw "WSL installation failed (exit code: $($process.ExitCode))"
+        $process = Start-Process `
+            -FilePath "powershell.exe" `
+            -Verb RunAs `
+            -Wait `
+            -PassThru `
+            -ArgumentList @(
+                "-NoProfile",
+                "-ExecutionPolicy", "Bypass",
+                "-EncodedCommand", $encodedCommand
+            )
+        $installExitCode = $process.ExitCode
+    }
+
+    if ($installExitCode -ne 0) {
+        throw @"
+WSL installation failed (exit code: $installExitCode).
+Run 'wsl.exe --install --no-distribution' in an administrator PowerShell to inspect the full error.
+"@
     }
 
     & $env:ComSpec /d /c "wsl.exe --status >nul 2>&1"
