@@ -1,8 +1,51 @@
 # Source for the Windows bootstrap Gist.
+[CmdletBinding()]
+param(
+    [Alias("h")]
+    [switch] $Help,
+    [switch] $Heavy,
+    [switch] $Full
+)
+
 $ErrorActionPreference = "Stop"
 [Console]::InputEncoding = New-Object Text.UTF8Encoding $false
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
 $OutputEncoding = [Console]::OutputEncoding
+
+if ($Help) {
+    @'
+Windows development environment bootstrap
+
+Usage:
+  .\win.ps1
+      Install Core + Standard components.
+
+  .\win.ps1 -Heavy
+      Install only the deferred Heavy components.
+      The dotfiles repository must already be initialized.
+
+  .\win.ps1 -Full
+      Install Core + Standard + Heavy components.
+
+  .\win.ps1 --help
+      Show this help without detecting or installing anything.
+
+Layers:
+  Core      Git for Windows, GitHub CLI, chezmoi, GitHub authentication.
+  Standard  VS Code, Windows Terminal, Scoop, CLI tools, fonts and dotfiles.
+  Heavy     WSL2, MSYS2/Zsh and Docker Desktop.
+
+Examples:
+  powershell.exe -ExecutionPolicy Bypass -File .\win.ps1
+  powershell.exe -ExecutionPolicy Bypass -File .\win.ps1 -Heavy
+  powershell.exe -ExecutionPolicy Bypass -File .\win.ps1 -Full
+'@ | Write-Host
+    exit 0
+}
+
+if ($Heavy -and $Full) {
+    throw "Use either -Heavy or -Full, not both."
+}
 
 $programsRoot = if (Test-Path -LiteralPath "D:\" -PathType Container) {
     "D:\programs"
@@ -91,7 +134,8 @@ function Install-WingetPackage {
         [Parameter(Mandatory = $true)][string] $Id,
         [string] $Location,
         [string] $Command,
-        [string[]] $Paths
+        [string[]] $Paths,
+        [string] $Custom
     )
 
     $commandFound = $Command -and
@@ -121,6 +165,9 @@ function Install-WingetPackage {
     if ($Location) {
         $arguments += @("--location", $Location)
     }
+    if ($Custom) {
+        $arguments += @("--custom", $Custom)
+    }
     & winget.exe @arguments
     if ($LASTEXITCODE -ne 0) {
         throw "Failed to install $Id (exit code: $LASTEXITCODE)"
@@ -146,22 +193,92 @@ function Find-Executable {
     throw "Installed command was not found: $Name"
 }
 
+function Reset-ChezmoiScriptState {
+    param(
+        [Parameter(Mandatory = $true)][string] $Chezmoi,
+        [Parameter(Mandatory = $true)][string[]] $Names
+    )
+
+    $stateJson = & $Chezmoi state get-bucket --bucket=scriptState 2>$null
+    if ($LASTEXITCODE -ne 0 -or -not $stateJson) {
+        return
+    }
+    $state = $stateJson | ConvertFrom-Json
+    foreach ($property in $state.PSObject.Properties) {
+        if ($Names -contains $property.Value.name) {
+            & $Chezmoi state delete `
+                --bucket=scriptState `
+                --key=$property.Name
+            if ($LASTEXITCODE -ne 0) {
+                throw "Failed to reset chezmoi script state: $($property.Value.name)"
+            }
+        }
+    }
+}
+
+function Install-HeavyComponents {
+    param([Parameter(Mandatory = $true)][string] $Chezmoi)
+
+    Write-Host "Installing Heavy components: WSL2, MSYS2/Zsh and Docker Desktop"
+
+    $wslWasInstalled = Enable-Wsl2
+    if ($wslWasInstalled) {
+        Write-Host "Updating WSL"
+        & $env:ComSpec /d /c "wsl.exe --update >nul 2>&1"
+        if ($LASTEXITCODE -ne 0) {
+            throw "Failed to update WSL (exit code: $LASTEXITCODE)"
+        }
+        & $env:ComSpec /d /c "wsl.exe --set-default-version 2 >nul 2>&1"
+        if ($LASTEXITCODE -ne 0) {
+            throw "Failed to set WSL default version to 2 (exit code: $LASTEXITCODE)"
+        }
+    }
+
+    $msys2Root = Join-Path $programsRoot "msys2"
+    Install-WingetPackage `
+        -Id "MSYS2.MSYS2" `
+        -Location $msys2Root `
+        -Paths @(
+            (Join-Path $msys2Root "msys2_shell.cmd"),
+            "C:\msys64\msys2_shell.cmd"
+        )
+
+    $dockerRoot = Join-Path $programsRoot "docker"
+    $dockerDataRoot = if (Test-Path -LiteralPath "D:\" -PathType Container) {
+        "D:\docker_data"
+    } else {
+        "C:\docker_data"
+    }
+    $dockerCustom = @(
+        "--backend=wsl-2",
+        "--installation-dir=`"$dockerRoot`"",
+        "--wsl-default-data-root=`"$dockerDataRoot`""
+    ) -join " "
+    Install-WingetPackage `
+        -Id "Docker.DockerDesktop" `
+        -Location $dockerRoot `
+        -Paths @(
+            (Join-Path $dockerRoot "Docker Desktop.exe"),
+            "C:\Program Files\Docker\Docker\Docker Desktop.exe",
+            (Join-Path $HOME "AppData\Local\Programs\DockerDesktop\Docker Desktop.exe")
+        ) `
+        -Custom $dockerCustom
+
+    Reset-ChezmoiScriptState `
+        -Chezmoi $Chezmoi `
+        -Names @(
+            "30-configure-msys2-zsh.ps1",
+            "update-windows-terminal.ps1"
+        )
+    & $Chezmoi apply --include=scripts
+    if ($LASTEXITCODE -ne 0) {
+        throw "Failed to configure Heavy components (exit code: $LASTEXITCODE)"
+    }
+}
+
 $winget = Get-Command winget.exe -ErrorAction SilentlyContinue
 if (-not $winget) {
     throw "winget is required. Install or update Microsoft App Installer first."
-}
-
-$wslWasInstalled = Enable-Wsl2
-if ($wslWasInstalled) {
-    Write-Host "Updating WSL"
-    & $env:ComSpec /d /c "wsl.exe --update >nul 2>&1"
-    if ($LASTEXITCODE -ne 0) {
-        throw "Failed to update WSL (exit code: $LASTEXITCODE)"
-    }
-    & $env:ComSpec /d /c "wsl.exe --set-default-version 2 >nul 2>&1"
-    if ($LASTEXITCODE -ne 0) {
-        throw "Failed to set WSL default version to 2 (exit code: $LASTEXITCODE)"
-    }
 }
 
 $gitRoot = Join-Path $programsRoot "git"
@@ -228,12 +345,18 @@ if ($initialized) {
         }
     }
 
-    Write-Host "Existing chezmoi initialization found; applying without reinitializing"
-    & $chezmoi apply
-    if ($LASTEXITCODE -ne 0) {
-        throw "chezmoi apply failed (exit code: $LASTEXITCODE)"
+    if (-not $Heavy) {
+        Write-Host "Existing chezmoi initialization found; applying without reinitializing"
+        & $chezmoi apply
+        if ($LASTEXITCODE -ne 0) {
+            throw "chezmoi apply failed (exit code: $LASTEXITCODE)"
+        }
     }
 } else {
+    if ($Heavy) {
+        throw "The -Heavy mode requires an existing chezmoi initialization. Run the script without -Heavy first."
+    }
+
     & $gh auth status --hostname github.com 2>$null
     if ($LASTEXITCODE -ne 0) {
         Write-Host "GitHub authentication is required for the private dotfiles repository."
@@ -253,6 +376,10 @@ if ($initialized) {
     if ($LASTEXITCODE -ne 0) {
         throw "chezmoi initialization failed (exit code: $LASTEXITCODE)"
     }
+}
+
+if ($Heavy -or $Full) {
+    Install-HeavyComponents -Chezmoi $chezmoi
 }
 
 Write-Host "Windows bootstrap completed" -ForegroundColor Green
