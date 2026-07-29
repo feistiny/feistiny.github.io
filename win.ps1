@@ -243,6 +243,17 @@ function Install-HeavyComponents {
             "C:\msys64\msys2_shell.cmd"
         )
 
+    Reset-ChezmoiScriptState `
+        -Chezmoi $Chezmoi `
+        -Names @(
+            "30-configure-msys2-zsh.ps1",
+            "update-windows-terminal.ps1"
+        )
+    & $Chezmoi apply --include=scripts
+    if ($LASTEXITCODE -ne 0) {
+        throw "Failed to configure Zsh (exit code: $LASTEXITCODE)"
+    }
+
     $dockerRoot = Join-Path $programsRoot "docker"
     $dockerDataRoot = if (Test-Path -LiteralPath "D:\" -PathType Container) {
         "D:\docker_data"
@@ -263,17 +274,6 @@ function Install-HeavyComponents {
             (Join-Path $HOME "AppData\Local\Programs\DockerDesktop\Docker Desktop.exe")
         ) `
         -Custom $dockerCustom
-
-    Reset-ChezmoiScriptState `
-        -Chezmoi $Chezmoi `
-        -Names @(
-            "30-configure-msys2-zsh.ps1",
-            "update-windows-terminal.ps1"
-        )
-    & $Chezmoi apply --include=scripts
-    if ($LASTEXITCODE -ne 0) {
-        throw "Failed to configure Heavy components (exit code: $LASTEXITCODE)"
-    }
 }
 
 $winget = Get-Command winget.exe -ErrorAction SilentlyContinue
