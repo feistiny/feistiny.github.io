@@ -1,4 +1,225 @@
+# Source for the Windows bootstrap Gist.
 $ErrorActionPreference = "Stop"
 
-$bootstrapUrl = "https://gist.githubusercontent.com/feistiny/f1e014382550056e77f134f097ba60d2/raw/bootstrap-windows.ps1"
-Invoke-RestMethod -Uri $bootstrapUrl | Invoke-Expression
+$programsRoot = if (Test-Path -LiteralPath "D:\" -PathType Container) {
+    "D:\programs"
+} else {
+    "C:\programs"
+}
+
+function Enable-Wsl2 {
+    & wsl.exe --status *> $null
+    if ($LASTEXITCODE -eq 0) {
+        Write-Host "WSL is already available"
+        return $false
+    }
+
+    Write-Host "Enabling WSL2 Windows features (UAC confirmation required)"
+    $command = "wsl.exe --install --no-distribution"
+    $encodedCommand = [Convert]::ToBase64String(
+        [Text.Encoding]::Unicode.GetBytes($command)
+    )
+    $process = Start-Process `
+        -FilePath "powershell.exe" `
+        -Verb RunAs `
+        -Wait `
+        -PassThru `
+        -ArgumentList @(
+            "-NoProfile",
+            "-ExecutionPolicy", "Bypass",
+            "-EncodedCommand", $encodedCommand
+        )
+    if ($process.ExitCode -ne 0) {
+        throw "WSL installation failed (exit code: $($process.ExitCode))"
+    }
+
+    & wsl.exe --status *> $null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "Windows must be restarted before WSL2 can be used."
+        Write-Warning "Restart Windows, then run this same bootstrap command again."
+        exit 3010
+    }
+    return $true
+}
+
+function Test-WingetPackage {
+    param([Parameter(Mandatory = $true)][string] $Id)
+
+    & winget.exe list `
+        --id $Id `
+        --exact `
+        --source winget `
+        --accept-source-agreements `
+        --disable-interactivity | Out-Null
+    return $LASTEXITCODE -eq 0
+}
+
+function Install-WingetPackage {
+    param(
+        [Parameter(Mandatory = $true)][string] $Id,
+        [string] $Location,
+        [string] $Command,
+        [string[]] $Paths
+    )
+
+    $commandFound = $Command -and
+        (Get-Command $Command -ErrorAction SilentlyContinue)
+    $pathFound = @($Paths | Where-Object {
+        $_ -and (Test-Path -LiteralPath $_ -PathType Leaf)
+    }).Count -gt 0
+    if ($commandFound -or $pathFound -or (Test-WingetPackage $Id)) {
+        Write-Host "$Id is already installed"
+        return
+    }
+
+    Write-Host "Installing $Id"
+    if ($Location) {
+        New-Item -ItemType Directory -Path $Location -Force | Out-Null
+    }
+    $arguments = @(
+        "install",
+        "--id", $Id,
+        "--exact",
+        "--source", "winget",
+        "--silent",
+        "--accept-package-agreements",
+        "--accept-source-agreements",
+        "--disable-interactivity"
+    )
+    if ($Location) {
+        $arguments += @("--location", $Location)
+    }
+    & winget.exe @arguments
+    if ($LASTEXITCODE -ne 0) {
+        throw "Failed to install $Id (exit code: $LASTEXITCODE)"
+    }
+}
+
+function Find-Executable {
+    param(
+        [Parameter(Mandatory = $true)][string] $Name,
+        [string[]] $Candidates
+    )
+
+    $command = Get-Command $Name -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+    if ($command -and $command.Source) {
+        return $command.Source
+    }
+    foreach ($candidate in $Candidates) {
+        if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+            return $candidate
+        }
+    }
+    throw "Installed command was not found: $Name"
+}
+
+$winget = Get-Command winget.exe -ErrorAction SilentlyContinue
+if (-not $winget) {
+    throw "winget is required. Install or update Microsoft App Installer first."
+}
+
+$wslWasInstalled = Enable-Wsl2
+if ($wslWasInstalled) {
+    & wsl.exe --update
+    if ($LASTEXITCODE -ne 0) {
+        throw "Failed to update WSL (exit code: $LASTEXITCODE)"
+    }
+    & wsl.exe --set-default-version 2
+    if ($LASTEXITCODE -ne 0) {
+        throw "Failed to set WSL default version to 2 (exit code: $LASTEXITCODE)"
+    }
+}
+
+$gitRoot = Join-Path $programsRoot "git"
+$ghRoot = Join-Path $programsRoot "github-cli"
+$chezmoiRoot = Join-Path $programsRoot "chezmoi"
+
+Install-WingetPackage "Git.Git" $gitRoot "git.exe" @(
+    (Join-Path $gitRoot "cmd\git.exe"),
+    "C:\Program Files\Git\cmd\git.exe"
+)
+Install-WingetPackage "GitHub.cli" $ghRoot "gh.exe" @(
+    (Join-Path $ghRoot "gh.exe"),
+    (Join-Path $ghRoot "bin\gh.exe"),
+    "C:\Program Files\GitHub CLI\gh.exe"
+)
+Install-WingetPackage "twpayne.chezmoi" $chezmoiRoot "chezmoi.exe" @(
+    (Join-Path $chezmoiRoot "chezmoi.exe"),
+    (Join-Path $HOME "AppData\Local\Microsoft\WinGet\Links\chezmoi.exe")
+)
+
+$git = Find-Executable "git.exe" @(
+    (Join-Path $gitRoot "cmd\git.exe"),
+    "C:\Program Files\Git\cmd\git.exe"
+)
+$gh = Find-Executable "gh.exe" @(
+    (Join-Path $ghRoot "gh.exe"),
+    (Join-Path $ghRoot "bin\gh.exe"),
+    "C:\Program Files\GitHub CLI\gh.exe"
+)
+$chezmoi = Find-Executable "chezmoi.exe" @(
+    (Join-Path $chezmoiRoot "chezmoi.exe"),
+    (Join-Path $HOME "AppData\Local\Microsoft\WinGet\Links\chezmoi.exe")
+)
+
+& $git --version
+
+$sourcePathOutput = & $chezmoi source-path 2>$null
+$sourcePathExitCode = $LASTEXITCODE
+$sourcePath = if ($sourcePathOutput) {
+    ([string] $sourcePathOutput).Trim()
+}
+$initialized = $sourcePathExitCode -eq 0 -and
+    $sourcePath -and
+    (Test-Path -LiteralPath $sourcePath -PathType Container)
+
+if ($initialized) {
+    $gitDirectory = Join-Path $sourcePath ".git"
+    if (Test-Path -LiteralPath $gitDirectory -PathType Container) {
+        $changes = @(& $git -C $sourcePath status --porcelain)
+        if ($LASTEXITCODE -ne 0) {
+            throw "Failed to inspect the existing chezmoi source repository"
+        }
+        if ($changes.Count -gt 0) {
+            throw "The existing chezmoi source repository has uncommitted changes: $sourcePath"
+        }
+
+        $remote = (& $git -C $sourcePath remote get-url origin 2>$null).Trim()
+        if (
+            $LASTEXITCODE -eq 0 -and
+            $remote -and
+            $remote -notmatch "(^|[:/])feistiny/dotfiles(?:\.git)?$"
+        ) {
+            throw "The existing chezmoi source uses a different repository: $remote"
+        }
+    }
+
+    Write-Host "Existing chezmoi initialization found; applying without reinitializing"
+    & $chezmoi apply
+    if ($LASTEXITCODE -ne 0) {
+        throw "chezmoi apply failed (exit code: $LASTEXITCODE)"
+    }
+} else {
+    & $gh auth status --hostname github.com 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "GitHub authentication is required for the private dotfiles repository."
+        & $gh auth login --hostname github.com --git-protocol https --web
+        if ($LASTEXITCODE -ne 0) {
+            throw "GitHub authentication failed"
+        }
+    }
+
+    & $gh auth setup-git
+    if ($LASTEXITCODE -ne 0) {
+        throw "Failed to configure Git credential authentication"
+    }
+
+    Write-Host "Initializing and applying chezmoi dotfiles"
+    & $chezmoi init --apply "https://github.com/feistiny/dotfiles.git"
+    if ($LASTEXITCODE -ne 0) {
+        throw "chezmoi initialization failed (exit code: $LASTEXITCODE)"
+    }
+}
+
+Write-Host "Windows bootstrap completed" -ForegroundColor Green
