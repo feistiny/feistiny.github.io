@@ -1,5 +1,8 @@
 # Source for the Windows bootstrap Gist.
 $ErrorActionPreference = "Stop"
+[Console]::InputEncoding = New-Object Text.UTF8Encoding $false
+[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
+$OutputEncoding = [Console]::OutputEncoding
 
 $programsRoot = if (Test-Path -LiteralPath "D:\" -PathType Container) {
     "D:\programs"
