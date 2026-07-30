@@ -233,7 +233,7 @@ function Install-HeavyComponents {
     Reset-ChezmoiScriptState `
         -Chezmoi $Chezmoi `
         -Names @(
-            "30-configure-msys2-zsh.ps1",
+            "30-configure-msys2-zsh.sh",
             "update-windows-terminal.ps1"
         )
     & $Chezmoi apply --include=scripts
